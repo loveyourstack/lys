@@ -183,6 +183,19 @@ func PopulateDb(ctx context.Context, db *pgxpool.Pool, sqlAssets embed.FS, schem
 		return fmt.Errorf("ExecuteFile failed (schemas): %w", err)
 	}
 
+	// add public funcs, if any
+	dirEntries, err := sqlAssets.ReadDir("public/funcs")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("sqlAssets.ReadDir failed for public/funcs: %w", err)
+	}
+	for _, dirEntry := range dirEntries {
+		if strings.HasPrefix(dirEntry.Name(), "f_") {
+			if err = ExecuteFile(ctx, db, "public/funcs/"+dirEntry.Name(), sqlAssets, replacements, logger); err != nil {
+				return fmt.Errorf("ExecuteFile failed for public funcs: %v: %w", dirEntry.Name(), err)
+			}
+		}
+	}
+
 	// add assets (in order) which should be added before functions
 	assetTypes := []string{"types", "domains", "sequences", "tables"}
 	for _, assetType := range assetTypes {
