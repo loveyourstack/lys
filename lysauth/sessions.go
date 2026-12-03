@@ -12,7 +12,6 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/loveyourstack/lys/lyserr"
 	"github.com/loveyourstack/lys/lysmeta"
-	"github.com/loveyourstack/lys/lysstring"
 	"github.com/loveyourstack/lys/lystype"
 )
 
@@ -79,13 +78,17 @@ func (appS *AppSessions) Add(sessionInput SessionInput) (token string, err error
 		sessionInput.Ip = sessionInput.Ip.Unmap()
 	}
 
+	token, err = GenerateSessionToken()
+	if err != nil {
+		return "", fmt.Errorf("GenerateSessionToken failed: %w", err)
+	}
+
 	// if user doesn't allow multiple sessions, delete existing sessions for this user
 	if !sessionInput.AllowMultipleSessions {
 		appS.DeleteByUserId(sessionInput.UserId)
 	}
 
 	// add session
-	token = lysstring.Rand(24)
 	sess := Session{
 		SessionInput: sessionInput,
 

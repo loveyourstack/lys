@@ -2,7 +2,10 @@ package lysauth
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -25,6 +28,16 @@ func ClientIpFromCtx(ctx context.Context) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("client IP missing or invalid in context")
 	}
 	return ip, nil
+}
+
+// GenerateSessionToken returns a URL-safe, unpadded base64 token with 256 bits of randomness.
+func GenerateSessionToken() (string, error) {
+	var random [32]byte
+	if _, err := io.ReadFull(rand.Reader, random[:]); err != nil {
+		return "", fmt.Errorf("read random bytes: %w", err)
+	}
+
+	return base64.RawURLEncoding.EncodeToString(random[:]), nil
 }
 
 // GetBearerToken returns the bearer token from the provided header string. For HTTP, pass the value of the "Authorization" header.

@@ -1,8 +1,12 @@
 package lysauth
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -10,6 +14,57 @@ import (
 
 	"github.com/loveyourstack/lys/lyserr"
 )
+
+func TestGenerateSessionToken(t *testing.T) {
+	first, err := GenerateSessionToken()
+	if err != nil {
+		t.Fatalf("GenerateSessionToken returned unexpected error: %v", err)
+	}
+	second, err := GenerateSessionToken()
+	if err != nil {
+		t.Fatalf("GenerateSessionToken returned unexpected error: %v", err)
+	}
+	for _, token := range []string{first, second} {
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+		if err != nil || len(token) != 43 || len(decoded) != 32 {
+			t.Fatalf("invalid session token format: %q", token)
+		}
+	}
+	if first == second {
+		t.Fatal("GenerateSessionToken returned the same token twice")
+	}
+}
+
+func TestGenerateSessionTokenRandomError(t *testing.T) {
+	original := rand.Reader
+	rand.Reader = errorReader{}
+	t.Cleanup(func() { rand.Reader = original })
+
+	token, err := GenerateSessionToken()
+	if token != "" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("GenerateSessionToken = %q, %v; want empty token and random source error", token, err)
+	}
+}
+
+func TestGenerateSessionTokenEncodesRandomBytes(t *testing.T) {
+	random := bytes.Repeat([]byte{0xfb, 0xff}, 16)
+	original := rand.Reader
+	rand.Reader = bytes.NewReader(random)
+	t.Cleanup(func() { rand.Reader = original })
+
+	token, err := GenerateSessionToken()
+	if err != nil {
+		t.Fatalf("GenerateSessionToken returned unexpected error: %v", err)
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil || !bytes.Equal(decoded, random) || !strings.ContainsAny(token, "-") || !strings.ContainsAny(token, "_") {
+		t.Fatalf("GenerateSessionToken did not encode the supplied bytes as base64url: %q, %v", token, err)
+	}
+}
+
+type errorReader struct{}
+
+func (errorReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestClientIpFromCtx(t *testing.T) {
 	tests := []struct {

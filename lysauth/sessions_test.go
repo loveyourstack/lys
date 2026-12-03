@@ -1,8 +1,11 @@
 package lysauth
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -123,8 +126,9 @@ func TestAppSessions_Add(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Add(valid) returned unexpected error: %v", err)
 	}
-	if token == "" {
-		t.Fatalf("Add(valid) token mismatch: got empty token")
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil || len(token) != 43 || len(decoded) != 32 {
+		t.Fatalf("Add(valid) returned invalid token: %q", token)
 	}
 	if got := appS.Count(); got != 1 {
 		t.Fatalf("Count mismatch after Add(valid): got %d, want 1", got)
@@ -190,6 +194,26 @@ func TestAppSessions_Add(t *testing.T) {
 				t.Fatalf("Add error mismatch: got %q, want contains %q", err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestAppSessions_Add_RandomErrorPreservesExistingSession(t *testing.T) {
+	appS := NewAppSessions(validator.New(), 10*time.Hour, false)
+	input := newDefaultSessionInput()
+	token, err := appS.Add(input)
+	if err != nil {
+		t.Fatalf("Add returned unexpected error: %v", err)
+	}
+
+	original := rand.Reader
+	rand.Reader = errorReader{}
+	t.Cleanup(func() { rand.Reader = original })
+
+	if _, err := appS.Add(input); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("Add error = %v; want random source error", err)
+	}
+	if appS.Count() != 1 || appS.all[token].Token != token {
+		t.Fatal("Add removed the existing session after token generation failed")
 	}
 }
 

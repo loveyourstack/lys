@@ -29,6 +29,7 @@ type StreamResponse struct {
 	FileResults []StreamFileResult `json:"file_results"`
 }
 
+// StreamToDisk streams the uploaded files to the specified destination path on disk.
 func StreamToDisk(uploadFiles []UploadFile, destPath string, userId int64, logger *slog.Logger) (uploadResp StreamResponse, err error) {
 
 	// validate destPath
