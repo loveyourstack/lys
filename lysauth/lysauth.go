@@ -31,6 +31,26 @@ func ClientIpFromCtx(ctx context.Context) (netip.Addr, error) {
 	return ip, nil
 }
 
+// TrustedUIOrigin is a validated origin allowed to authenticate session requests.
+// Its zero value is invalid; use NewTrustedUIOrigin to create one.
+type TrustedUIOrigin struct {
+	origin string
+}
+
+// NewTrustedUIOrigin validates and normalizes a trusted UI origin.
+func NewTrustedUIOrigin(origin string) (TrustedUIOrigin, error) {
+	normalized, err := normalizeOrigin(origin)
+	if err != nil {
+		return TrustedUIOrigin{}, fmt.Errorf("invalid trusted UI origin: %w", err)
+	}
+	return TrustedUIOrigin{origin: normalized}, nil
+}
+
+// String returns the normalized origin.
+func (origin TrustedUIOrigin) String() string {
+	return origin.origin
+}
+
 // GenerateSessionToken returns a URL-safe, unpadded base64 token with 256 bits of randomness.
 func GenerateSessionToken() (string, error) {
 	var random [32]byte

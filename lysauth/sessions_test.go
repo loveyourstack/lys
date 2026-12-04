@@ -20,16 +20,21 @@ import (
 	"github.com/loveyourstack/lys/lystype"
 )
 
-const testTrustedUIOrigin = "http://example.com"
+const testTrustedUIOriginValue = "http://example.com"
+
+func testTrustedUIOrigin(t *testing.T) TrustedUIOrigin {
+	t.Helper()
+
+	origin, err := NewTrustedUIOrigin(testTrustedUIOriginValue)
+	if err != nil {
+		t.Fatalf("NewTrustedUIOrigin returned unexpected error: %v", err)
+	}
+	return origin
+}
 
 func newTestAppSessions(t *testing.T, validate *validator.Validate, sessionDuration time.Duration, useRealIpHeader bool) *AppSessions {
 	t.Helper()
-
-	appS, err := NewAppSessions(validate, sessionDuration, useRealIpHeader, testTrustedUIOrigin)
-	if err != nil {
-		t.Fatalf("NewAppSessions returned unexpected error: %v", err)
-	}
-	return appS
+	return NewAppSessions(validate, sessionDuration, useRealIpHeader)
 }
 
 func newAuthRequest(t *testing.T, ip, token, userAgent string) *http.Request {
@@ -41,7 +46,7 @@ func newAuthRequest(t *testing.T, ip, token, userAgent string) *http.Request {
 	}
 	req.RemoteAddr = net.JoinHostPort(ip, "12345")
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-	req.Header.Set("Origin", testTrustedUIOrigin)
+	req.Header.Set("Origin", testTrustedUIOriginValue)
 	req.Header.Set("User-Agent", userAgent)
 
 	return req
@@ -56,7 +61,7 @@ func newWebSocketAuthRequest(t *testing.T, ip, token, userAgent string) *http.Re
 	}
 	req.RemoteAddr = net.JoinHostPort(ip, "12345")
 	req.Header.Set("Upgrade", "websocket")
-	req.Header.Set("Origin", testTrustedUIOrigin)
+	req.Header.Set("Origin", testTrustedUIOriginValue)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
 	req.Header.Set("User-Agent", userAgent)
 
@@ -80,22 +85,22 @@ func newDefaultSessionInput() SessionInput {
 	}
 }
 
-func TestNewAppSessions_ValidatesTrustedUIOrigin(t *testing.T) {
+func TestNewTrustedUIOrigin(t *testing.T) {
 	for _, origin := range []string{
 		"https://ref.loveyourstack.dev",
 		"http://localhost:3016",
 	} {
-		if _, err := NewAppSessions(validator.New(), time.Hour, false, origin); err != nil {
-			t.Errorf("NewAppSessions(%q) returned unexpected error: %v", origin, err)
+		if _, err := NewTrustedUIOrigin(origin); err != nil {
+			t.Errorf("NewTrustedUIOrigin(%q) returned unexpected error: %v", origin, err)
 		}
 	}
 
-	appS, err := NewAppSessions(validator.New(), time.Hour, false, "HTTPS://Ref.LoveYourStack.dev:443")
+	origin, err := NewTrustedUIOrigin("HTTPS://Ref.LoveYourStack.dev:443")
 	if err != nil {
-		t.Fatalf("NewAppSessions with canonicalizable origin returned unexpected error: %v", err)
+		t.Fatalf("NewTrustedUIOrigin with canonicalizable origin returned unexpected error: %v", err)
 	}
-	if appS.trustedUIOrigin != "https://ref.loveyourstack.dev" {
-		t.Fatalf("trusted UI origin = %q, want normalized origin", appS.trustedUIOrigin)
+	if origin.String() != "https://ref.loveyourstack.dev" {
+		t.Fatalf("TrustedUIOrigin.String() = %q, want normalized origin", origin.String())
 	}
 
 	for _, origin := range []string{
@@ -106,8 +111,8 @@ func TestNewAppSessions_ValidatesTrustedUIOrigin(t *testing.T) {
 		"https://ref.loveyourstack.dev/path",
 		"https://ref.loveyourstack.dev?query",
 	} {
-		if _, err := NewAppSessions(validator.New(), time.Hour, false, origin); err == nil {
-			t.Errorf("NewAppSessions(%q) expected validation error, got nil", origin)
+		if _, err := NewTrustedUIOrigin(origin); err == nil {
+			t.Errorf("NewTrustedUIOrigin(%q) expected validation error, got nil", origin)
 		}
 	}
 }
@@ -314,7 +319,7 @@ func TestAppSessions_Add_SingleSessionPolicyDeletesPriorSessions(t *testing.T) {
 	reqOld.Header.Set("Origin", "http://example.com")
 	reqOld.Header.Set("User-Agent", firstInput.UserAgent)
 
-	_, err = appS.FromRequest(reqOld, firstInput.Ip, slog.Default())
+	_, err = appS.FromRequest(reqOld, firstInput.Ip, slog.Default(), testTrustedUIOrigin(t))
 	if err == nil {
 		t.Fatalf("FromRequest(old token) expected error, got nil")
 	}
@@ -331,7 +336,7 @@ func TestAppSessions_Add_SingleSessionPolicyDeletesPriorSessions(t *testing.T) {
 	reqNew.Header.Set("Origin", "http://example.com")
 	reqNew.Header.Set("User-Agent", secondInput.UserAgent)
 
-	if _, err = appS.FromRequest(reqNew, secondInput.Ip, slog.Default()); err != nil {
+	if _, err = appS.FromRequest(reqNew, secondInput.Ip, slog.Default(), testTrustedUIOrigin(t)); err != nil {
 		t.Fatalf("FromRequest(new token) returned unexpected error: %v", err)
 	}
 }
@@ -471,7 +476,7 @@ func TestAppSessions_DeleteByToken(t *testing.T) {
 		t.Fatalf("Count mismatch after DeleteByToken(existing): got %d, want 1", got)
 	}
 
-	_, err = appS.FromRequest(newAuthRequest(t, "198.51.100.30", token1, "ua-30"), input1.Ip, slog.Default())
+	_, err = appS.FromRequest(newAuthRequest(t, "198.51.100.30", token1, "ua-30"), input1.Ip, slog.Default(), testTrustedUIOrigin(t))
 	if err == nil {
 		t.Fatalf("FromRequest(deleted token) expected error, got nil")
 	}
@@ -485,7 +490,7 @@ func TestAppSessions_DeleteByToken(t *testing.T) {
 		t.Fatalf("Count mismatch after DeleteByToken(missing): got %d, want 1", got)
 	}
 
-	if _, err = appS.FromRequest(newAuthRequest(t, "198.51.100.31", token2, "ua-31"), input2.Ip, slog.Default()); err != nil {
+	if _, err = appS.FromRequest(newAuthRequest(t, "198.51.100.31", token2, "ua-31"), input2.Ip, slog.Default(), testTrustedUIOrigin(t)); err != nil {
 		t.Fatalf("FromRequest(remaining token) returned unexpected error: %v", err)
 	}
 }
@@ -558,10 +563,10 @@ func TestAppSessions_FromRequest(t *testing.T) {
 	}
 	req.RemoteAddr = sessionInput.Ip.String() + ":12345"
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-	req.Header.Set("Origin", testTrustedUIOrigin)
+	req.Header.Set("Origin", testTrustedUIOriginValue)
 	req.Header.Set("User-Agent", sessionInput.UserAgent)
 
-	sess, err := appS.FromRequest(req, sessionInput.Ip, slog.Default())
+	sess, err := appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t))
 	if err != nil {
 		t.Fatalf("FromRequest(valid) returned unexpected error: %v", err)
 	}
@@ -596,10 +601,10 @@ func TestAppSessions_FromRequest_AcceptsMappedIPv4(t *testing.T) {
 	}
 	req.RemoteAddr = "[::ffff:198.51.100.44]:12345"
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-	req.Header.Set("Origin", testTrustedUIOrigin)
+	req.Header.Set("Origin", testTrustedUIOriginValue)
 	req.Header.Set("User-Agent", sessionInput.UserAgent)
 
-	if _, err = appS.FromRequest(req, sessionInput.Ip, slog.Default()); err != nil {
+	if _, err = appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t)); err != nil {
 		t.Fatalf("FromRequest(mapped ipv4 remote) returned unexpected error: %v", err)
 	}
 }
@@ -622,7 +627,7 @@ func TestAppSessions_FromRequest_WebSocket(t *testing.T) {
 	t.Run("valid websocket request uses session cookie", func(t *testing.T) {
 		req := newWebSocketAuthRequest(t, sessionInput.Ip.String(), token, "different-ua")
 
-		sess, err := appS.FromRequest(req, sessionInput.Ip, slog.Default())
+		sess, err := appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t))
 		if err != nil {
 			t.Fatalf("FromRequest(valid websocket) returned unexpected error: %v", err)
 		}
@@ -637,7 +642,7 @@ func TestAppSessions_FromRequest_WebSocket(t *testing.T) {
 		req.URL.RawQuery = "token=" + token
 		req.Header.Set("Authorization", "Bearer "+token)
 
-		_, err = appS.FromRequest(req, sessionInput.Ip, slog.Default())
+		_, err = appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t))
 		if err == nil || !strings.Contains(err.Error(), "session cookie is missing") {
 			t.Fatalf("FromRequest(websocket with only legacy credentials) error = %v, want missing-cookie error", err)
 		}
@@ -650,10 +655,10 @@ func TestAppSessions_FromRequest_WebSocket(t *testing.T) {
 		}
 		req.RemoteAddr = net.JoinHostPort(sessionInput.Ip.String(), "12345")
 		req.Header.Set("Upgrade", "websocket")
-		req.Header.Set("Origin", testTrustedUIOrigin)
+		req.Header.Set("Origin", testTrustedUIOriginValue)
 		req.Header.Set("User-Agent", sessionInput.UserAgent)
 
-		_, err = appS.FromRequest(req, sessionInput.Ip, slog.Default())
+		_, err = appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t))
 		if err == nil || !strings.Contains(err.Error(), "session cookie is missing") {
 			t.Fatalf("FromRequest(websocket missing cookie) error = %v, want missing-cookie error", err)
 		}
@@ -662,7 +667,7 @@ func TestAppSessions_FromRequest_WebSocket(t *testing.T) {
 	t.Run("missing Origin is rejected", func(t *testing.T) {
 		req := newWebSocketAuthRequest(t, sessionInput.Ip.String(), token, sessionInput.UserAgent)
 		req.Header.Del("Origin")
-		if _, err = appS.FromRequest(req, sessionInput.Ip, slog.Default()); err == nil || !strings.Contains(err.Error(), "Origin") {
+		if _, err = appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t)); err == nil || !strings.Contains(err.Error(), "Origin") {
 			t.Fatalf("FromRequest(websocket without Origin) error = %v, want Origin error", err)
 		}
 	})
@@ -699,7 +704,7 @@ func TestAppSessions_FromRequest_UsesProvidedRemoteHostIp(t *testing.T) {
 			t.Fatalf("GetIpAddrFromReq returned unexpected error: %v", err)
 		}
 
-		if _, err = appS.FromRequest(req, remoteHostIP, slog.Default()); err != nil {
+		if _, err = appS.FromRequest(req, remoteHostIP, slog.Default(), testTrustedUIOrigin(t)); err != nil {
 			t.Fatalf("FromRequest(X-Real-IP success) returned unexpected error: %v", err)
 		}
 	})
@@ -722,7 +727,7 @@ func TestAppSessions_FromRequestErrors(t *testing.T) {
 			buildReq: func() *http.Request {
 				req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
 				req.RemoteAddr = "203.0.113.50:9999"
-				req.Header.Set("Origin", testTrustedUIOrigin)
+				req.Header.Set("Origin", testTrustedUIOriginValue)
 				return req
 			},
 			wantErr: "session cookie is missing",
@@ -733,7 +738,7 @@ func TestAppSessions_FromRequestErrors(t *testing.T) {
 				req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
 				req.RemoteAddr = "203.0.113.50:9999"
 				req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "not-found-token"})
-				req.Header.Set("Origin", testTrustedUIOrigin)
+				req.Header.Set("Origin", testTrustedUIOriginValue)
 				req.Header.Set("User-Agent", sessionInput.UserAgent)
 				return req
 			},
@@ -745,7 +750,7 @@ func TestAppSessions_FromRequestErrors(t *testing.T) {
 			buildReq: func() *http.Request {
 				req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
 				req.RemoteAddr = "203.0.113.50:9999"
-				req.Header.Set("Origin", testTrustedUIOrigin)
+				req.Header.Set("Origin", testTrustedUIOriginValue)
 				req.Header.Set("Authorization", "Bearer not-found-token")
 				return req
 			},
@@ -756,7 +761,7 @@ func TestAppSessions_FromRequestErrors(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.buildReq()
-			_, err := appS.FromRequest(req, sessionInput.Ip, slog.Default())
+			_, err := appS.FromRequest(req, sessionInput.Ip, slog.Default(), testTrustedUIOrigin(t))
 			if err == nil {
 				t.Fatalf("FromRequest expected error containing %q, got nil", tc.wantErr)
 			}
@@ -790,10 +795,13 @@ func TestAppSessions_FromRequest_RequiresTrustedUIOrigin(t *testing.T) {
 	}
 	req.RemoteAddr = "203.0.113.50:9999"
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-	req.Header.Set("Origin", testTrustedUIOrigin)
+	req.Header.Set("Origin", testTrustedUIOriginValue)
 	req.Header.Set("User-Agent", input.UserAgent)
-	if _, err := appS.FromRequest(req, input.Ip, slog.Default()); err != nil {
+	if _, err := appS.FromRequest(req, input.Ip, slog.Default(), testTrustedUIOrigin(t)); err != nil {
 		t.Fatalf("FromRequest(POST same-origin) returned unexpected error: %v", err)
+	}
+	if _, err := appS.FromRequest(req, input.Ip, slog.Default(), TrustedUIOrigin{}); err == nil || !strings.Contains(err.Error(), "Origin") {
+		t.Fatalf("FromRequest with zero TrustedUIOrigin error = %v, want Origin error", err)
 	}
 
 	for _, request := range []struct {
@@ -816,17 +824,18 @@ func TestAppSessions_FromRequest_RequiresTrustedUIOrigin(t *testing.T) {
 			req.Header.Set("Origin", request.origin)
 		}
 
-		if _, err := appS.FromRequest(req, input.Ip, slog.Default()); err == nil || !strings.Contains(err.Error(), "Origin") {
+		if _, err := appS.FromRequest(req, input.Ip, slog.Default(), testTrustedUIOrigin(t)); err == nil || !strings.Contains(err.Error(), "Origin") {
 			t.Fatalf("FromRequest(%s Origin %q) error = %v, want Origin error", request.method, request.origin, err)
 		}
 	}
 }
 
 func TestAppSessions_FromRequest_AcceptsTrustedUIOriginDifferentFromAPI(t *testing.T) {
-	const trustedUIOrigin = "https://ref.loveyourstack.dev"
-	appS, err := NewAppSessions(validator.New(), 10*time.Hour, false, trustedUIOrigin)
+	const trustedOriginValue = "https://ref.loveyourstack.dev"
+	appS := NewAppSessions(validator.New(), 10*time.Hour, false)
+	trustedUIOrigin, err := NewTrustedUIOrigin(trustedOriginValue)
 	if err != nil {
-		t.Fatalf("NewAppSessions returned unexpected error: %v", err)
+		t.Fatalf("NewTrustedUIOrigin returned unexpected error: %v", err)
 	}
 
 	input := newDefaultSessionInput()
@@ -843,10 +852,10 @@ func TestAppSessions_FromRequest_AcceptsTrustedUIOriginDifferentFromAPI(t *testi
 	}
 	req.RemoteAddr = "203.0.113.50:9999"
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-	req.Header.Set("Origin", trustedUIOrigin)
+	req.Header.Set("Origin", trustedUIOrigin.String())
 	req.Header.Set("User-Agent", input.UserAgent)
 
-	if _, err := appS.FromRequest(req, input.Ip, slog.Default()); err != nil {
+	if _, err := appS.FromRequest(req, input.Ip, slog.Default(), trustedUIOrigin); err != nil {
 		t.Fatalf("FromRequest with trusted UI origin different from API returned unexpected error: %v", err)
 	}
 }
@@ -1044,6 +1053,7 @@ func TestAppSessions_ListByLastAccessAt(t *testing.T) {
 func TestAppSessions_ConcurrentAddAndFromRequest(t *testing.T) {
 	validate := validator.New()
 	appS := newTestAppSessions(t, validate, 10*time.Hour, false)
+	trustedUIOrigin := testTrustedUIOrigin(t)
 
 	type sessionRef struct {
 		token     string
@@ -1092,10 +1102,10 @@ func TestAppSessions_ConcurrentAddAndFromRequest(t *testing.T) {
 
 				req.RemoteAddr = ref.ip + ":12345"
 				req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: ref.token})
-				req.Header.Set("Origin", testTrustedUIOrigin)
+				req.Header.Set("Origin", testTrustedUIOriginValue)
 				req.Header.Set("User-Agent", ref.userAgent)
 
-				if _, err = appS.FromRequest(req, netip.MustParseAddr(ref.ip), slog.Default()); err != nil {
+				if _, err = appS.FromRequest(req, netip.MustParseAddr(ref.ip), slog.Default(), trustedUIOrigin); err != nil {
 					errCh <- fmt.Errorf("FromRequest failed: %w", err)
 				}
 			}

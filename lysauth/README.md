@@ -14,19 +14,24 @@ logging out. The cookie is `Secure`, `HttpOnly`, `SameSite=Strict`, scoped to `/
 and has no `Domain` attribute. The `__Host-` prefix requires HTTPS and these
 host-only attributes in browsers.
 
-Pass the trusted UI origin to `NewAppSessions` when creating the session manager.
-It must be an origin only (scheme, host, and optional port), without a path or
-trailing slash. The origin is checked on every authenticated HTTP request,
-including GET, and every WebSocket handshake. Missing or different origins are
-rejected. For example:
+Create a `TrustedUIOrigin` for the HTTP/WebSocket server. It must be an origin
+only (scheme, host, and optional port), without a path or trailing slash. The
+origin is checked on every authenticated HTTP request, including GET, and every
+WebSocket handshake. Missing or different origins are rejected. For example:
 
 ```go
-sessions, err := lysauth.NewAppSessions(validate, sessionDuration, useRealIPHeader,
-	"https://ref.loveyourstack.dev")
+trustedOrigin, err := lysauth.NewTrustedUIOrigin("https://ref.loveyourstack.dev")
+if err != nil {
+	return err
+}
+
+sessions := lysauth.NewAppSessions(validate, sessionDuration, useRealIPHeader)
+session, err := sessions.FromRequest(r, clientIP, logger, trustedOrigin)
 ```
 
 Use `https://ref.loveyourstack.dev` in production and `http://localhost:3000`
-in development. Configure the WebSocket hub with the same trusted UI origin.
+in development. Pass `trustedOrigin.String()` to the WebSocket hub's
+`allowedOrigin` argument. RPC code using `FromToken` does not need a UI origin.
 
 Origin validation does not configure CORS. The API must separately allow the
 exact UI origin with credentials enabled, and the UI must send requests with
