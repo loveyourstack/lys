@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,9 @@ import (
 	"github.com/loveyourstack/lys/lysmeta"
 	"github.com/loveyourstack/lys/lystype"
 )
+
+// SessionCookieName is the name of the cookie that carries the session token.
+const SessionCookieName = "__Host-lys_session"
 
 // SessionInput is a user session input.
 type SessionInput struct {
@@ -104,6 +109,39 @@ func (appS *AppSessions) Add(sessionInput SessionInput) (token string, err error
 	return token, nil
 }
 
+// SetSessionCookie sets a secure, host-only session cookie.
+func SetSessionCookie(w http.ResponseWriter, token string) error {
+	if token == "" {
+		return fmt.Errorf("session token is empty")
+	}
+	cookie := &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    token,
+		Path:     "/",
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	}
+	if err := cookie.Valid(); err != nil {
+		return fmt.Errorf("invalid session cookie: %w", err)
+	}
+	http.SetCookie(w, cookie)
+	return nil
+}
+
+// ClearSessionCookie expires the session cookie.
+func ClearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
 // All returns all sessions.
 func (appS *AppSessions) All() (sessions []Session) {
 	appS.mu.RLock()
@@ -175,24 +213,91 @@ func (appS *AppSessions) DeleteByUserId(userId int64) {
 func (appS *AppSessions) FromRequest(r *http.Request, remoteHostIp netip.Addr, logger *slog.Logger) (sess Session, err error) {
 
 	isWebSocket := IsWebSocket(r.Header)
-	token := ""
-
-	if isWebSocket {
-		// ws: get token from query param
-		token = r.URL.Query().Get("token")
-		if token == "" {
-			return Session{}, fmt.Errorf("ws: token param is empty or missing")
-		}
-	} else {
-		// http: get token from req auth header
-		token, err = GetBearerToken(r.Header.Get("Authorization"))
-		if err != nil {
-			return Session{}, fmt.Errorf("GetBearerToken failed: %w", err)
+	if isWebSocket || requiresOriginCheck(r.Method) {
+		if !hasMatchingOriginHost(r) {
+			return Session{}, lyserr.User{Message: "request Origin missing or does not match host", StatusCode: http.StatusForbidden}
 		}
 	}
 
-	// delegate to FromToken
+	token, err := getSessionCookieToken(r)
+	if err != nil {
+		return Session{}, err
+	}
+
 	return appS.FromToken(token, remoteHostIp, r.UserAgent(), isWebSocket, logger)
+}
+
+func getSessionCookieToken(r *http.Request) (string, error) {
+	var token string
+	found := false
+	for _, cookie := range r.Cookies() {
+		if cookie.Name != SessionCookieName {
+			continue
+		}
+		if found || cookie.Value == "" {
+			return "", lyserr.User{Message: "session cookie is empty or duplicated", StatusCode: http.StatusForbidden}
+		}
+		token = cookie.Value
+		found = true
+	}
+	if !found {
+		return "", lyserr.User{Message: "session cookie is missing", StatusCode: http.StatusForbidden}
+	}
+	return token, nil
+}
+
+// requiresOriginCheck reports whether an HTTP method can change server state.
+func requiresOriginCheck(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return false
+	default:
+		return true
+	}
+}
+
+// hasMatchingOriginHost checks that the request Origin uses the same host and
+// effective port as the request, without relying on the backend's scheme when
+// TLS may be terminated by a reverse proxy.
+func hasMatchingOriginHost(r *http.Request) bool {
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || origin == nil || origin.Opaque != "" || origin.User != nil ||
+		origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" ||
+		(origin.Scheme != "http" && origin.Scheme != "https") {
+		return false
+	}
+
+	requestHost := r.Host
+	if requestHost == "" {
+		requestHost = r.URL.Host
+	}
+	requestURL, err := url.Parse("//" + requestHost)
+	if err != nil || requestURL.Hostname() == "" {
+		return false
+	}
+
+	originHostname := strings.TrimSuffix(strings.ToLower(origin.Hostname()), ".")
+	requestHostname := strings.TrimSuffix(strings.ToLower(requestURL.Hostname()), ".")
+	if originHostname != requestHostname {
+		return false
+	}
+
+	originPort := origin.Port()
+	requestPort := requestURL.Port()
+	if originPort == "" {
+		originPort = defaultPort(origin.Scheme)
+	}
+	if requestPort == "" {
+		requestPort = defaultPort(origin.Scheme)
+	}
+	return originPort == requestPort
+}
+
+func defaultPort(scheme string) string {
+	if scheme == "https" {
+		return "443"
+	}
+	return "80"
 }
 
 // FromToken returns the session associated with the token or an error if the session is invalid.
