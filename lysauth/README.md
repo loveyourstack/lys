@@ -14,8 +14,20 @@ logging out. The cookie is `Secure`, `HttpOnly`, `SameSite=Strict`, scoped to `/
 and has no `Domain` attribute. The `__Host-` prefix requires HTTPS and these
 host-only attributes in browsers.
 
-Unsafe HTTP methods require a same-host `Origin`; WebSocket handshakes also
-require a same-host `Origin`. The notification hub additionally checks its exact
-configured allowed origin during upgrade. `SameSite=Strict` and Origin checks
-mitigate CSRF; applications should still ensure state-changing routes use
-appropriate authorization.
+Pass the trusted UI origin to `NewAppSessions` when creating the session manager.
+It must be an origin only (scheme, host, and optional port), without a path or
+trailing slash. The origin is checked on every authenticated HTTP request,
+including GET, and every WebSocket handshake. Missing or different origins are
+rejected. For example:
+
+```go
+sessions, err := lysauth.NewAppSessions(validate, sessionDuration, useRealIPHeader,
+	"https://ref.loveyourstack.dev")
+```
+
+Use `https://ref.loveyourstack.dev` in production and `http://localhost:3000`
+in development. Configure the WebSocket hub with the same trusted UI origin.
+
+Origin validation does not configure CORS. The API must separately allow the
+exact UI origin with credentials enabled, and the UI must send requests with
+credentials. Handle CORS preflight requests before session authentication.

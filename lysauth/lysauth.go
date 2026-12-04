@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 
 	"github.com/loveyourstack/lys/lyserr"
@@ -114,6 +115,26 @@ func GetIpAddr(remoteAddr, xRealIpHeader string, useRealIpHeader bool) (remoteHo
 	return remoteHostIP, nil
 }
 
+// getSessionCookieToken retrieves the session token from the request's cookies, ensuring it is present and not duplicated.
+func getSessionCookieToken(r *http.Request, sessionCookieName string) (string, error) {
+	var token string
+	found := false
+	for _, cookie := range r.Cookies() {
+		if cookie.Name != sessionCookieName {
+			continue
+		}
+		if found || cookie.Value == "" {
+			return "", lyserr.User{Message: "session cookie is empty or duplicated", StatusCode: http.StatusForbidden}
+		}
+		token = cookie.Value
+		found = true
+	}
+	if !found {
+		return "", lyserr.User{Message: "session cookie is missing", StatusCode: http.StatusForbidden}
+	}
+	return token, nil
+}
+
 // IsWebSocket returns true if the request Upgrade header contains "websocket".
 func IsWebSocket(header http.Header) bool {
 
@@ -123,4 +144,37 @@ func IsWebSocket(header http.Header) bool {
 	}
 
 	return false
+}
+
+// normalizeOrigin validates an origin URL and returns a lowercase scheme and host.
+func normalizeOrigin(origin string) (string, error) {
+
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return "", fmt.Errorf("parse origin: %w", err)
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+	if parsed.Opaque != "" || parsed.User != nil || parsed.Hostname() == "" ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || parsed.RawFragment != "" {
+		return "", fmt.Errorf("origin must contain only a scheme and host")
+	}
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("origin scheme must be http or https")
+	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", fmt.Errorf("origin has an empty port")
+	}
+
+	host := strings.ToLower(parsed.Host)
+	defaultPort := "80"
+	if scheme == "https" {
+		defaultPort = "443"
+	}
+
+	if port := parsed.Port(); port != "" && port == defaultPort {
+		host = strings.TrimSuffix(host, ":"+port)
+	}
+	return scheme + "://" + host, nil
 }

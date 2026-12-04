@@ -5,9 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,9 +14,6 @@ import (
 	"github.com/loveyourstack/lys/lysmeta"
 	"github.com/loveyourstack/lys/lystype"
 )
-
-// SessionCookieName is the name of the cookie that carries the session token.
-const SessionCookieName = "__Host-lys_session"
 
 // SessionInput is a user session input.
 type SessionInput struct {
@@ -51,19 +46,27 @@ type AppSessions struct {
 	all             map[string]Session // map of token to session
 	mu              sync.RWMutex
 	sessionDuration time.Duration // duration of a session before it expires
+	trustedUIOrigin string        // exact origin permitted to use session cookies
 	useRealIpHeader bool          // whether to use X-Real-IP header to determine IP
 	validate        *validator.Validate
 }
 
-// NewAppSessions creates a new AppSessions instance.
-func NewAppSessions(validate *validator.Validate, sessionDuration time.Duration, useRealIpHeader bool) *AppSessions {
+// NewAppSessions creates a new AppSessions instance configured for the trusted UI origin.
+// The origin must contain only an http or https scheme and host, with an optional port.
+func NewAppSessions(validate *validator.Validate, sessionDuration time.Duration, useRealIpHeader bool, trustedUIOrigin string) (*AppSessions, error) {
+	trustedUIOrigin, err := normalizeOrigin(trustedUIOrigin)
+	if err != nil {
+		return nil, fmt.Errorf("invalid trusted UI origin: %w", err)
+	}
+
 	return &AppSessions{
 		all: make(map[string]Session),
 
 		sessionDuration: sessionDuration,
+		trustedUIOrigin: trustedUIOrigin,
 		useRealIpHeader: useRealIpHeader,
 		validate:        validate,
-	}
+	}, nil
 }
 
 // Add validates and creates a new session in appSessions.
@@ -107,39 +110,6 @@ func (appS *AppSessions) Add(sessionInput SessionInput) (token string, err error
 	appS.mu.Unlock()
 
 	return token, nil
-}
-
-// SetSessionCookie sets a secure, host-only session cookie.
-func SetSessionCookie(w http.ResponseWriter, token string) error {
-	if token == "" {
-		return fmt.Errorf("session token is empty")
-	}
-	cookie := &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    token,
-		Path:     "/",
-		Secure:   true,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	}
-	if err := cookie.Valid(); err != nil {
-		return fmt.Errorf("invalid session cookie: %w", err)
-	}
-	http.SetCookie(w, cookie)
-	return nil
-}
-
-// ClearSessionCookie expires the session cookie.
-func ClearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		Secure:   true,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
 }
 
 // All returns all sessions.
@@ -212,92 +182,17 @@ func (appS *AppSessions) DeleteByUserId(userId int64) {
 // FromRequest returns the session associated with the request, or an error if the session is invalid.
 func (appS *AppSessions) FromRequest(r *http.Request, remoteHostIp netip.Addr, logger *slog.Logger) (sess Session, err error) {
 
-	isWebSocket := IsWebSocket(r.Header)
-	if isWebSocket || requiresOriginCheck(r.Method) {
-		if !hasMatchingOriginHost(r) {
-			return Session{}, lyserr.User{Message: "request Origin missing or does not match host", StatusCode: http.StatusForbidden}
-		}
+	if !appS.hasTrustedUIOrigin(r) {
+		return Session{}, lyserr.User{Message: "request Origin missing or does not match trusted UI origin", StatusCode: http.StatusForbidden}
 	}
 
-	token, err := getSessionCookieToken(r)
+	token, err := getSessionCookieToken(r, SessionCookieName)
 	if err != nil {
 		return Session{}, err
 	}
 
+	isWebSocket := IsWebSocket(r.Header)
 	return appS.FromToken(token, remoteHostIp, r.UserAgent(), isWebSocket, logger)
-}
-
-func getSessionCookieToken(r *http.Request) (string, error) {
-	var token string
-	found := false
-	for _, cookie := range r.Cookies() {
-		if cookie.Name != SessionCookieName {
-			continue
-		}
-		if found || cookie.Value == "" {
-			return "", lyserr.User{Message: "session cookie is empty or duplicated", StatusCode: http.StatusForbidden}
-		}
-		token = cookie.Value
-		found = true
-	}
-	if !found {
-		return "", lyserr.User{Message: "session cookie is missing", StatusCode: http.StatusForbidden}
-	}
-	return token, nil
-}
-
-// requiresOriginCheck reports whether an HTTP method can change server state.
-func requiresOriginCheck(method string) bool {
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return false
-	default:
-		return true
-	}
-}
-
-// hasMatchingOriginHost checks that the request Origin uses the same host and
-// effective port as the request, without relying on the backend's scheme when
-// TLS may be terminated by a reverse proxy.
-func hasMatchingOriginHost(r *http.Request) bool {
-	origin, err := url.Parse(r.Header.Get("Origin"))
-	if err != nil || origin == nil || origin.Opaque != "" || origin.User != nil ||
-		origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" ||
-		(origin.Scheme != "http" && origin.Scheme != "https") {
-		return false
-	}
-
-	requestHost := r.Host
-	if requestHost == "" {
-		requestHost = r.URL.Host
-	}
-	requestURL, err := url.Parse("//" + requestHost)
-	if err != nil || requestURL.Hostname() == "" {
-		return false
-	}
-
-	originHostname := strings.TrimSuffix(strings.ToLower(origin.Hostname()), ".")
-	requestHostname := strings.TrimSuffix(strings.ToLower(requestURL.Hostname()), ".")
-	if originHostname != requestHostname {
-		return false
-	}
-
-	originPort := origin.Port()
-	requestPort := requestURL.Port()
-	if originPort == "" {
-		originPort = defaultPort(origin.Scheme)
-	}
-	if requestPort == "" {
-		requestPort = defaultPort(origin.Scheme)
-	}
-	return originPort == requestPort
-}
-
-func defaultPort(scheme string) string {
-	if scheme == "https" {
-		return "443"
-	}
-	return "80"
 }
 
 // FromToken returns the session associated with the token or an error if the session is invalid.
@@ -365,6 +260,16 @@ func (appS *AppSessions) GetExpired() (sessions []Session) {
 		}
 	}
 	return sessions
+}
+
+// hasTrustedUIOrigin checks if the request has a single Origin header that matches the trusted UI origin.
+func (appS *AppSessions) hasTrustedUIOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 {
+		return false
+	}
+	origin, err := normalizeOrigin(origins[0])
+	return err == nil && origin == appS.trustedUIOrigin
 }
 
 // ListByLastAccessAt returns all sessions sorted by LastAccessAt.

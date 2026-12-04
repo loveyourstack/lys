@@ -380,3 +380,168 @@ func TestIsWebSocket(t *testing.T) {
 		})
 	}
 }
+
+func TestGetSessionCookieToken(t *testing.T) {
+	tests := []struct {
+		name      string
+		cookie    string
+		wantToken string
+		wantErr   string
+	}{
+		{
+			name:      "session cookie present",
+			cookie:    "other=ignored; session=abc123",
+			wantToken: "abc123",
+		},
+		{
+			name:    "session cookie missing",
+			cookie:  "other=abc123",
+			wantErr: "session cookie is missing",
+		},
+		{
+			name:    "session cookie empty",
+			cookie:  "session=",
+			wantErr: "session cookie is empty or duplicated",
+		},
+		{
+			name:    "session cookie duplicated",
+			cookie:  "session=first; session=second",
+			wantErr: "session cookie is empty or duplicated",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+			if err != nil {
+				t.Fatalf("failed creating request: %v", err)
+			}
+			req.Header.Set("Cookie", tc.cookie)
+
+			gotToken, err := getSessionCookieToken(req, "session")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("getSessionCookieToken returned unexpected error: %v", err)
+				}
+				if gotToken != tc.wantToken {
+					t.Fatalf("getSessionCookieToken token mismatch: got %q, want %q", gotToken, tc.wantToken)
+				}
+				return
+			}
+
+			if gotToken != "" {
+				t.Fatalf("getSessionCookieToken returned token %q with an error", gotToken)
+			}
+			userErr, ok := errors.AsType[lyserr.User](err)
+			if !ok {
+				t.Fatalf("expected lyserr.User, got %T", err)
+			}
+			if userErr.Message != tc.wantErr || userErr.StatusCode != http.StatusForbidden {
+				t.Fatalf("getSessionCookieToken error = %#v; want message %q and status %d",
+					userErr, tc.wantErr, http.StatusForbidden)
+			}
+		})
+	}
+}
+
+func TestNormalizeOrigin(t *testing.T) {
+	tests := []struct {
+		name    string
+		origin  string
+		want    string
+		wantErr bool
+	}{
+		{
+			name:   "lowercases scheme and host",
+			origin: "HTTPS://Example.COM",
+			want:   "https://example.com",
+		},
+		{
+			name:   "removes default http port",
+			origin: "http://example.com:80",
+			want:   "http://example.com",
+		},
+		{
+			name:   "removes default https port",
+			origin: "https://example.com:443",
+			want:   "https://example.com",
+		},
+		{
+			name:   "preserves non-default port",
+			origin: "https://Example.COM:8443",
+			want:   "https://example.com:8443",
+		},
+		{
+			name:   "preserves ipv6 host",
+			origin: "http://[2001:DB8::1]:8080",
+			want:   "http://[2001:db8::1]:8080",
+		},
+		{
+			name:    "malformed url",
+			origin:  "://",
+			wantErr: true,
+		},
+		{
+			name:    "unsupported scheme",
+			origin:  "ftp://example.com",
+			wantErr: true,
+		},
+		{
+			name:    "missing host",
+			origin:  "https:///path",
+			wantErr: true,
+		},
+		{
+			name:    "userinfo is rejected",
+			origin:  "https://user@example.com",
+			wantErr: true,
+		},
+		{
+			name:    "path is rejected",
+			origin:  "https://example.com/path",
+			wantErr: true,
+		},
+		{
+			name:    "query is rejected",
+			origin:  "https://example.com?",
+			wantErr: true,
+		},
+		{
+			name:    "fragment is rejected",
+			origin:  "https://example.com#fragment",
+			wantErr: true,
+		},
+		{
+			name:    "opaque url is rejected",
+			origin:  "https:example.com",
+			wantErr: true,
+		},
+		{
+			name:    "empty port is rejected",
+			origin:  "https://example.com:",
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeOrigin(tc.origin)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("normalizeOrigin(%q) expected an error, got %q", tc.origin, got)
+				}
+				if got != "" {
+					t.Fatalf("normalizeOrigin(%q) returned %q with an error", tc.origin, got)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("normalizeOrigin(%q) returned unexpected error: %v", tc.origin, err)
+			}
+			if got != tc.want {
+				t.Fatalf("normalizeOrigin(%q) = %q, want %q", tc.origin, got, tc.want)
+			}
+		})
+	}
+}
